@@ -78,7 +78,7 @@ struct Args {
     #[arg(long, default_value = "100")]
     tick_ms: u64,
 
-    /// Data source: auto, simulated, windows, esp32
+    /// Data source: auto, simulated, windows, linux, macos, esp32
     #[arg(long, default_value = "auto")]
     source: String,
 
@@ -2551,7 +2551,11 @@ async fn main() {
     let source = match source {
         "simulated" => "simulate",
         "windows" | "linux" | "macos" => "wifi",
-        other => other,
+        "auto" | "simulate" | "wifi" | "esp32" => source,
+        other => {
+            warn!("Unknown --source value '{other}'; valid values: auto, simulated, windows, linux, macos, esp32. Falling back to simulated.");
+            "simulate"
+        }
     };
 
     info!("Data source: {source}");
