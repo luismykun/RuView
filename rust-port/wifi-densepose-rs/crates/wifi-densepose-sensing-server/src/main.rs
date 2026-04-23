@@ -78,7 +78,7 @@ struct Args {
     #[arg(long, default_value = "100")]
     tick_ms: u64,
 
-    /// Data source: auto, wifi, esp32, simulate
+    /// Data source: auto, simulated, windows, esp32
     #[arg(long, default_value = "auto")]
     source: String,
 
@@ -303,6 +303,8 @@ struct AppStateInner {
     training_state: training_api::TrainingState,
     /// Broadcast channel for training progress WebSocket (ADR-036).
     training_progress_tx: tokio::sync::broadcast::Sender<String>,
+    /// Latest BSSID observations for the /api/v1/bssid endpoint (ADR-022).
+    bssid_entries: Vec<serde_json::Value>,
 }
 
 /// Number of frames retained in `frame_history` for temporal analysis.
@@ -887,6 +889,17 @@ async fn windows_wifi_task(state: SharedState, tick_ms: u64) {
         if s.rssi_history.len() > 60 {
             s.rssi_history.pop_front();
         }
+
+        // Store BSSID observations for the /api/v1/bssid endpoint.
+        s.bssid_entries = observations.iter().map(|o| serde_json::json!({
+            "bssid": o.bssid.to_string(),
+            "ssid": o.ssid,
+            "rssi_dbm": o.rssi_dbm,
+            "signal_pct": o.signal_pct,
+            "channel": o.channel,
+            "band": format!("{}", o.band),
+            "radio_type": format!("{}", o.radio_type),
+        })).collect();
 
         s.tick += 1;
         let tick = s.tick;
@@ -1688,6 +1701,20 @@ async fn vital_signs_endpoint(State(state): State<SharedState>) -> Json<serde_js
         },
         "source": s.source,
         "tick": s.tick,
+    }))
+}
+
+/// GET /api/v1/bssid — Multi-BSSID WiFi registry.
+///
+/// Returns the list of access points observed during the most recent WiFi scan
+/// cycle (populated when `--source windows`, `linux`, or `macos` is active).
+/// Returns an empty list in simulated or ESP32 modes.
+async fn bssid_registry(State(state): State<SharedState>) -> Json<serde_json::Value> {
+    let s = state.read().await;
+    Json(serde_json::json!({
+        "bssid_count": s.bssid_entries.len(),
+        "entries": s.bssid_entries,
+        "source": s.source,
     }))
 }
 
@@ -2518,6 +2545,15 @@ async fn main() {
         other => other,
     };
 
+    // Normalize user-facing source aliases to internal identifiers.
+    // The guide documents: auto, simulated, windows, esp32 (also linux, macos).
+    // Internally the server uses: simulate, wifi, esp32.
+    let source = match source {
+        "simulated" => "simulate",
+        "windows" | "linux" | "macos" => "wifi",
+        other => other,
+    };
+
     info!("Data source: {source}");
 
     // Shared state
@@ -2615,6 +2651,7 @@ async fn main() {
         loaded_model: None,
         training_state: training_api::TrainingState::default(),
         training_progress_tx,
+        bssid_entries: Vec::new(),
     }));
 
     // Ensure data directories exist (ADR-036).
@@ -2682,6 +2719,8 @@ async fn main() {
         .route("/api/v1/sensing/latest", get(latest))
         // Vital sign endpoints
         .route("/api/v1/vital-signs", get(vital_signs_endpoint))
+        // Multi-BSSID WiFi registry
+        .route("/api/v1/bssid", get(bssid_registry))
         // RVF model container info
         .route("/api/v1/model/info", get(model_info))
         // Progressive loading & SONA endpoints (Phase 7-8)
