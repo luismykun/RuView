@@ -207,7 +207,7 @@ The `--source` flag controls where CSI data comes from.
 
 ### Simulated Mode (No Hardware)
 
-Docker now defaults to `--source auto`. Auto-detect probes UDP port 5005 for an ESP32; if none is found it falls back to synthetic data automatically. You can force simulated mode explicitly:
+Docker now defaults to `--source auto`, which probes UDP port 5005 for an ESP32 and falls back to synthetic data if none is found. You can force simulated mode explicitly:
 
 ```bash
 # Docker — auto-detect (default: uses ESP32 if found, else simulated)
@@ -419,7 +419,7 @@ The built-in Three.js UI is served at `http://localhost:3000/` (Docker) or the c
 | **Data Source Banner** | "LIVE — ESP32" (green), "RECONNECTING..." (yellow), or "SIMULATED DATA" (red) |
 | **Estimation Mode Badge** | "Signal-Derived" (green) or "Model Inference" (blue) on the Live Demo tab |
 
-The UI updates in real-time via the WebSocket connection. The data source banner and estimation mode badge (ADR-035) ensure you always know whether you are viewing real hardware data or synthetic fallback data, and whether pose estimation is driven by signal math or a loaded `.rvf` neural model.
+The UI updates in real-time via the WebSocket connection. The data source banner (ADR-035) ensures you always know whether you are viewing real hardware data or synthetic fallback data. The estimation mode badge shows whether pose estimation is driven by signal math or a loaded `.rvf` neural model.
 
 ---
 
@@ -929,7 +929,7 @@ The Rust implementation (v2) is 810x faster than Python (v1) for the full CSI pi
 
 ## Further Reading
 
-- [Architecture Decision Records](../docs/adr/) - 39 ADRs covering all design decisions
+- [Architecture Decision Records](adr/) - 39 ADRs covering all design decisions
 - [WiFi-Mat Disaster Response Guide](wifi-mat-user-guide.md) - Search & rescue module
 - [Build Guide](build-guide.md) - Detailed build instructions
 - [RuVector](https://github.com/ruvnet/ruvector) - Signal intelligence crate ecosystem
