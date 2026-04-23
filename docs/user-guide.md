@@ -19,22 +19,28 @@ WiFi DensePose turns commodity WiFi signals into real-time human pose estimation
 4. [Data Sources](#data-sources)
    - [Simulated Mode (No Hardware)](#simulated-mode-no-hardware)
    - [Windows WiFi (RSSI Only)](#windows-wifi-rssi-only)
+   - [macOS WiFi (RSSI Only)](#macos-wifi-rssi-only)
+   - [Linux WiFi (RSSI Only)](#linux-wifi-rssi-only)
    - [ESP32-S3 (Full CSI)](#esp32-s3-full-csi)
    - [ESP32 Multistatic Mesh (Advanced)](#esp32-multistatic-mesh-advanced)
 5. [REST API Reference](#rest-api-reference)
 6. [WebSocket Streaming](#websocket-streaming)
 7. [Web UI](#web-ui)
-8. [Vital Sign Detection](#vital-sign-detection)
-9. [CLI Reference](#cli-reference)
-10. [Training a Model](#training-a-model)
+8. [Mobile App (FieldView)](#mobile-app-fieldview)
+9. [Vital Sign Detection](#vital-sign-detection)
+10. [Multi-Person Pose Tracking](#multi-person-pose-tracking)
+11. [CLI Reference](#cli-reference)
+12. [Training a Model](#training-a-model)
+    - [RVF Training Pipeline UI](#rvf-training-pipeline-ui)
     - [CRV Signal-Line Protocol](#crv-signal-line-protocol)
-11. [RVF Model Containers](#rvf-model-containers)
-12. [Hardware Setup](#hardware-setup)
+13. [RVF Model Containers](#rvf-model-containers)
+14. [Hardware Setup](#hardware-setup)
     - [ESP32-S3 Mesh](#esp32-s3-mesh)
+    - [ESP32-S3 Edge Intelligence](#esp32-s3-edge-intelligence)
     - [Intel 5300 / Atheros NIC](#intel-5300--atheros-nic)
-13. [Docker Compose (Multi-Service)](#docker-compose-multi-service)
-14. [Troubleshooting](#troubleshooting)
-15. [FAQ](#faq)
+15. [Docker Compose (Multi-Service)](#docker-compose-multi-service)
+16. [Troubleshooting](#troubleshooting)
+17. [FAQ](#faq)
 
 ---
 
@@ -201,16 +207,20 @@ The `--source` flag controls where CSI data comes from.
 
 ### Simulated Mode (No Hardware)
 
-Default in Docker. Generates synthetic CSI data exercising the full pipeline.
+Docker now defaults to `--source auto`, which probes UDP port 5005 for an ESP32 and falls back to synthetic data if none is found. You can force simulated mode explicitly:
 
 ```bash
-# Docker
+# Docker — auto-detect (default: uses ESP32 if found, else simulated)
 docker run -p 3000:3000 ruvnet/wifi-densepose:latest
-# (--source simulated is the default)
+
+# Force simulated mode
+docker run -p 3000:3000 ruvnet/wifi-densepose:latest --source simulated
 
 # From source
 ./target/release/sensing-server --source simulated --http-port 3000 --ws-port 3001
 ```
+
+A **"SIMULATED DATA"** banner (red) appears in the UI when synthetic data is active. When a real ESP32 is connected, the banner shows **"LIVE — ESP32"** (green). See [ADR-035](adr/ADR-035-live-sensing-ui-accuracy.md) for the full data-source transparency design.
 
 ### Windows WiFi (RSSI Only)
 
@@ -406,8 +416,57 @@ The built-in Three.js UI is served at `http://localhost:3000/` (Docker) or the c
 | Doppler Bars | Motion band power indicators |
 | Vital Signs | Live breathing rate (BPM) and heart rate (BPM) |
 | Dashboard | System stats, throughput, connected WebSocket clients |
+| **Data Source Banner** | "LIVE — ESP32" (green), "RECONNECTING..." (yellow), or "SIMULATED DATA" (red) |
+| **Estimation Mode Badge** | "Signal-Derived" (green) or "Model Inference" (blue) on the Live Demo tab |
 
-The UI updates in real-time via the WebSocket connection.
+The UI updates in real-time via the WebSocket connection. The data source banner (ADR-035) ensures you always know whether you are viewing real hardware data or synthetic fallback data. The estimation mode badge shows whether pose estimation is driven by signal math or a loaded `.rvf` neural model.
+
+---
+
+## Mobile App (FieldView)
+
+The **FieldView** Expo React Native app (`ui/mobile/`) provides a purpose-built mobile companion for field operators. It connects to the Rust sensing server over local WiFi and displays real-time sensing data on iOS, Android, and Web.
+
+**Five primary screens:**
+
+| Screen | Description |
+|--------|-------------|
+| Home | Connection status, quick stats, server health |
+| Live | Three.js Gaussian splat 3D body visualization (WebView) |
+| Vitals | Breathing and heart rate gauges with trend graphs |
+| Zones | Room zone map with occupancy counts and movement alerts |
+| Settings | Server URL, data source, theme preferences |
+
+**Use cases:**
+
+- **Disaster response (WiFi-MAT)**: First responders deploy ESP32 mesh nodes in collapsed structures and use FieldView on a tablet to visualize survivor locations, breathing/heart rate vitals, and zone maps in real time.
+- **Building security**: Security operators see occupancy by zone and movement alerts on the phone in their pocket.
+- **Healthcare monitoring**: Clinical staff monitor contactless vitals at the bedside without a laptop.
+
+**Connecting to the sensing server:**
+
+1. Ensure both the mobile device and the sensing server are on the same WiFi network.
+2. Open FieldView → Settings → enter the server address (e.g., `192.168.1.20`).
+3. The app connects to `ws://host:3001/ws/sensing` for streaming and `http://host:3000/api/v1/` for REST calls.
+4. If the server is unreachable, the app falls back to simulated data automatically for demos and offline testing.
+
+**Running the app:**
+
+```bash
+cd ui/mobile
+npm install
+
+# iOS simulator
+npx expo run:ios
+
+# Android emulator
+npx expo run:android
+
+# Web browser
+npx expo start --web
+```
+
+See [ADR-034](adr/ADR-034-expo-mobile-app.md) for the full design.
 
 ---
 
@@ -426,6 +485,44 @@ The system extracts breathing rate and heart rate from CSI signal fluctuations u
 - Relatively stationary subject (large movements mask vital sign oscillations)
 
 **Simulated mode** produces synthetic vital sign data for testing.
+
+---
+
+## Multi-Person Pose Tracking
+
+The system supports multi-person tracking via a four-phase progressive approach (ADR-037):
+
+| Phase | Capability | Method | Hardware |
+|-------|-----------|--------|----------|
+| 1 | Person count estimation | Eigenvalue analysis of CSI covariance matrix (56×56) | Single ESP32 |
+| 2 | Per-person signal decomposition | Non-negative Matrix Factorization (NMF) on CSI spectrogram | Single ESP32 |
+| 3 | Multi-skeleton generation | Per-component feature extraction + Kalman tracker with AETHER re-ID | Single ESP32 |
+| 4 | Neural multi-person model | Shared CSI encoder + per-person pose heads, trained on MM-Fi | 4+ ESP32 nodes |
+
+**Phase 1** (occupancy counting) is the most lightweight and runs even on a single ESP32. Each additional phase requires more signal richness, with Phase 4 requiring a trained `.rvf` model loaded via `--model model.rvf`.
+
+**Current defaults:**
+- Single ESP32: Phase 1 + 2 produce `Vec<Person>` with estimated person count and separated skeletons.
+- 4+ ESP32 nodes + trained model: Full Phase 4 neural inference.
+
+**WebSocket frame format for multi-person:**
+
+```json
+{
+  "persons": [
+    {"id": 0, "keypoints": [...], "confidence": 0.87},
+    {"id": 1, "keypoints": [...], "confidence": 0.72}
+  ],
+  "person_count": 2,
+  "pose_source": "signal_derived",
+  "frame_id": 2048,
+  "timestamp_ms": 1709312400000
+}
+```
+
+The `pose_source` field is `"signal_derived"` (NMF-based) or `"model_inference"` (neural) and is shown as the Estimation Mode badge in the UI.
+
+See [ADR-037](adr/ADR-037-multi-person-pose-detection.md) for the full design.
 
 ---
 
@@ -545,6 +642,39 @@ MERIDIAN components (all pure Rust, +12K parameters):
 | Rapid Adaptation | 10-second unsupervised calibration via contrastive TTT |
 
 See [ADR-027](adr/ADR-027-cross-environment-domain-generalization.md) for the full design.
+
+### RVF Training Pipeline UI
+
+The RVF training pipeline can also be driven through the built-in web UI (ADR-036), without using CLI flags.
+
+**Step 1: Record your own CSI data**
+
+```
+POST /api/v1/recording/start   { "duration_secs": 30, "session_name": "living-room" }
+POST /api/v1/recording/stop
+GET  /api/v1/recording/list
+GET  /api/v1/recording/download/:id
+```
+
+Recordings are saved as `.csi.jsonl` files and tagged with environment metadata (room dimensions, node positions, AP count).
+
+**Step 2: Trigger training from the UI**
+
+```
+POST /api/v1/train/pretrain  { "dataset_ids": ["living-room"], "epochs": 50, "lr": 0.001 }
+```
+
+Training progress (loss curves, validation PCK, early stopping status) is streamed via WebSocket to the Settings panel.
+
+**Step 3: Switch LoRA profiles without retraining**
+
+```
+POST /api/v1/model/sona/activate  { "profile": "kitchen" }
+```
+
+Each environment-specific LoRA profile is stored inside the `.rvf` container and can be swapped live.
+
+See [ADR-036](adr/ADR-036-rvf-training-pipeline-ui.md) for the full design.
 
 ### CRV Signal-Line Protocol
 
@@ -669,6 +799,34 @@ docker run -p 3000:3000 -p 3001:3001 -p 5005:5005/udp ruvnet/wifi-densepose:late
 
 See [ADR-018](../docs/adr/ADR-018-esp32-dev-implementation.md), [ADR-029](../docs/adr/ADR-029-ruvsense-multistatic-sensing-mode.md), and [Tutorial #34](https://github.com/ruvnet/wifi-densepose/issues/34).
 
+### ESP32-S3 Edge Intelligence
+
+The firmware supports a **3-tier edge intelligence pipeline** (ADR-039) that progressively offloads signal processing from the server onto each ESP32-S3 node. Each tier is independently enabled via NVS configuration.
+
+| Tier | What runs on-device | Bandwidth saving | Memory |
+|------|-------------------|-----------------|--------|
+| **Tier 1** — Smart Filtering | Phase sanitization, amplitude normalization, adaptive frame decimation, delta compression | 60–80% less UDP traffic | <2 KB SRAM |
+| **Tier 2** — On-Device Vitals | Presence detection, breathing rate (Goertzel filter), heart rate, fall detection, room occupancy count | Compact 32-byte vital-signs packet at 1 Hz instead of 128–384-byte raw frames at 20 Hz | ~25 KB SRAM |
+| **Tier 3** — Embedded Inference | Quantized (int4) RuVector embedding (128-dim) for pose skeleton and AETHER re-ID | Only 48-byte embedding packet per frame | ~200 KB SRAM + PSRAM |
+
+Enable tiers via NVS at provision time:
+
+```bash
+# Enable Tier 1 + Tier 2 (recommended for battery/bandwidth-constrained deployments)
+python firmware/esp32-csi-node/provision.py --port COM7 \
+  --ssid "YourWiFi" --password "YourPassword" --target-ip 192.168.1.20 \
+  --edge-tier 2
+
+# Enable all three tiers (requires 8 MB PSRAM board)
+python firmware/esp32-csi-node/provision.py --port COM7 \
+  --ssid "YourWiFi" --password "YourPassword" --target-ip 192.168.1.20 \
+  --edge-tier 3 --rvf-model model_int4.rvf
+```
+
+With Tier 2+ active, nodes send compact vital-signs UDP packets at 1 Hz in addition to (or instead of) raw CSI frames. The server transparently merges both streams.
+
+See [ADR-039](adr/ADR-039-esp32-edge-intelligence.md) for the full design.
+
 ### Intel 5300 / Atheros NIC
 
 These research NICs provide full CSI on Linux with firmware/driver modifications.
@@ -771,8 +929,16 @@ The Rust implementation (v2) is 810x faster than Python (v1) for the full CSI pi
 
 ## Further Reading
 
-- [Architecture Decision Records](../docs/adr/) - 33 ADRs covering all design decisions
+- [Architecture Decision Records](adr/) - 39 ADRs covering all design decisions
 - [WiFi-Mat Disaster Response Guide](wifi-mat-user-guide.md) - Search & rescue module
 - [Build Guide](build-guide.md) - Detailed build instructions
 - [RuVector](https://github.com/ruvnet/ruvector) - Signal intelligence crate ecosystem
 - [CMU DensePose From WiFi](https://arxiv.org/abs/2301.00250) - The foundational research paper
+
+**Recent ADRs:**
+- [ADR-034](adr/ADR-034-expo-mobile-app.md) - Expo React Native mobile app (FieldView)
+- [ADR-035](adr/ADR-035-live-sensing-ui-accuracy.md) - Live sensing UI accuracy and data source transparency
+- [ADR-036](adr/ADR-036-rvf-training-pipeline-ui.md) - RVF model training pipeline and UI integration
+- [ADR-037](adr/ADR-037-multi-person-pose-detection.md) - Multi-person pose detection from single ESP32 CSI stream
+- [ADR-038](adr/ADR-038-sublinear-goal-oriented-action-planning.md) - Sublinear GOAP for project roadmap optimization
+- [ADR-039](adr/ADR-039-esp32-edge-intelligence.md) - ESP32-S3 edge intelligence and on-device signal processing
